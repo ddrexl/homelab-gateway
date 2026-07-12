@@ -1,0 +1,42 @@
+services:
+  npm:
+    image: jc21/nginx-proxy-manager:latest
+    container_name: nginx-proxy-manager
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "81:81"     # NPM admin UI
+    volumes:
+      - ./npm_data:/data
+      - ./letsencrypt:/etc/letsencrypt
+    healthcheck:
+      test: ["CMD", "/usr/bin/check-health"]
+      interval: 10s
+      timeout: 3s
+    networks:
+      - proxy
+
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: tailscaled
+    restart: unless-stopped
+    network_mode: host
+    cap_add:
+      - net_admin
+      - net_raw
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    env_file: ".env"
+    environment:
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /var/run/tailscale/tailscaled.sock
+      TS_HOSTNAME: tailscale-home
+      TS_EXTRA_ARGS: --advertise-exit-node
+      #TS_PERMIT_CERT_UID: caddy
+    volumes:
+      - ./tailscale_data:/var/lib/tailscale
+
+networks:
+  proxy:
+    external: true
