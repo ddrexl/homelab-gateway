@@ -1,12 +1,76 @@
 services:
+  # ---------------------------------------------------------------------------
+  # VPN egress via WireGuard, provider-agnostic (Mega VPN, NordVPN, Mullvad, ...).
+  # gluetun OWNS the shared network namespace; npm, tailscale and netfix all
+  # join it with `network_mode: service:gluetun`. Every packet that is not
+  # explicitly bypassed leaves through the VPN, and the killswitch stays on.
+  # ---------------------------------------------------------------------------
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: ${TS_HOSTNAME:-tailnet-gateway}-gluetun
+    cap_add:
+      - net_admin
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - "80:80"       # npm http
+      - "443:443"     # npm https
+      - "81:81"       # npm admin UI
+      - "8888:8888/tcp" # gluetun control server (optional; remove if unused)
+    sysctls:
+      # gluetun owns the netns, so all net.* sysctls for the shared stack live
+      # here (a container that only joins a netns cannot set them).
+      net.ipv4.ip_forward: "1"
+      # Required for WireGuard to accept marked packets in a shared netns.
+      net.ipv4.conf.all.src_valid_mark: "1"
+      # Most commercial WireGuard VPNs hand out IPv4-only tunnels. Disabling IPv6
+      # here makes phones fall back to IPv4 through the VPN instead of black-holing
+      # IPv6 (a source of stalls). If your provider gives working IPv6, drop this.
+      net.ipv6.conf.all.disable_ipv6: "1"
+    env_file: ".env"
+    environment:
+      # Provider-agnostic custom WireGuard: works with ANY WireGuard VPN
+      # (Mega VPN, NordVPN, Mullvad, Proton, ...). Fill the WIREGUARD_* values
+      # from your provider's WireGuard config — see README "VPN provider".
+      # Alternative: mount a full wg0.conf at ./gluetun_config/wireguard/wg0.conf
+      # and comment out the WIREGUARD_* lines below.
+      VPN_SERVICE_PROVIDER: custom
+      VPN_TYPE: wireguard
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY}
+      WIREGUARD_ADDRESSES: ${WIREGUARD_ADDRESSES}
+      WIREGUARD_PUBLIC_KEY: ${WIREGUARD_PUBLIC_KEY}
+      WIREGUARD_PRESHARED_KEY: ${WIREGUARD_PRESHARED_KEY:-}
+      # gluetun's custom mode requires an IP here, not a hostname.
+      WIREGUARD_ENDPOINT_IP: ${WIREGUARD_ENDPOINT_IP}
+      WIREGUARD_ENDPOINT_PORT: ${WIREGUARD_ENDPOINT_PORT:-51820}
+      # Outer WireGuard MTU. 1320 leaves headroom for the stacked Tailscale
+      # tunnel; drop to 1280 if throughput is still poor. See README.
+      WIREGUARD_MTU: ${WIREGUARD_MTU:-1320}
+      # Killswitch stays ON (never set FIREWALL=off). FIREWALL_OUTBOUND_SUBNETS
+      # lists LAN subnets the box must reach while BYPASSING the VPN — needed so
+      # NPM can proxy to Home Assistant and the box can reach the .lan DNS server.
+      # NEVER add the tailnet range (100.64.0.0/10) here: gluetun would install an
+      # `ip rule` that outranks Tailscale's table-52 route and black-hole the
+      # exit-node return path. That path is repaired by the `netfix` sidecar.
+      FIREWALL_OUTBOUND_SUBNETS: ${LAN_SUBNET:-192.168.1.0/24}
+      FIREWALL_INPUT_PORTS: "80,443,81"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ./gluetun_config:/gluetun
+    # gluetun ships its own HEALTHCHECK; rely on it.
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Reverse proxy. Shares gluetun's netns, so its 80/443/81 are published by
+  # gluetun above. Terminates Let's Encrypt TLS for *.drexl.dedyn.io and proxies
+  # to home-LAN services (e.g. Home Assistant at 192.168.1.x:8123).
+  # ---------------------------------------------------------------------------
   npm:
     image: jc21/nginx-proxy-manager:latest
     container_name: nginx-proxy-manager
     restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-      - "81:81"     # NPM admin UI
+    network_mode: service:gluetun
     volumes:
       - ./npm_data:/data
       - ./letsencrypt:/etc/letsencrypt
@@ -14,14 +78,20 @@ services:
       test: ["CMD", "/usr/bin/check-health"]
       interval: 10s
       timeout: 3s
-    networks:
-      - proxy
+    depends_on:
+      gluetun:
+        condition: service_healthy
 
+  # ---------------------------------------------------------------------------
+  # Tailnet exit node. KERNEL networking mode (TS_USERSPACE=false) for the fast
+  # path — userspace mode is the slow path and the cause of the previous poor
+  # throughput. Shares gluetun's netns so exit-node egress goes out the VPN.
+  # ---------------------------------------------------------------------------
   tailscale:
     image: tailscale/tailscale:latest
-    container_name: tailscaled
+    container_name: ${TS_HOSTNAME:-tailnet-gateway}
     restart: unless-stopped
-    network_mode: host
+    network_mode: service:gluetun
     cap_add:
       - net_admin
       - net_raw
@@ -29,14 +99,42 @@ services:
       - /dev/net/tun:/dev/net/tun
     env_file: ".env"
     environment:
+      TS_AUTHKEY: ${TS_AUTHKEY}
+      TS_HOSTNAME: ${TS_HOSTNAME:-tailnet-gateway}
       TS_STATE_DIR: /var/lib/tailscale
-      TS_SOCKET: /var/run/tailscale/tailscaled.sock
-      TS_HOSTNAME: tailscale-home
+      TS_USERSPACE: "false"
       TS_EXTRA_ARGS: --advertise-exit-node
-      #TS_PERMIT_CERT_UID: caddy
     volumes:
       - ./tailscale_data:/var/lib/tailscale
+    healthcheck:
+      test: ["CMD", "tailscale", "status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      gluetun:
+        condition: service_healthy
 
-networks:
-  proxy:
-    external: true
+  # ---------------------------------------------------------------------------
+  # Repairs the two things gluetun breaks for a forwarding exit node, inside
+  # gluetun's netns:
+  #   1. the tailnet return path (priority-90 ip rule -> table 52), and
+  #   2. the forwarded-TCP MSS (clamp on FORWARD) — the fix for HTTPS stalling on
+  #      phones over the stacked Tailscale + VPN WireGuard tunnels.
+  # Reuses the tailscale image (already pulled; ships iproute2 + iptables) and
+  # starts no daemon — it only maintains routing/firewall rules.
+  # ---------------------------------------------------------------------------
+  netfix:
+    image: tailscale/tailscale:latest
+    container_name: ${TS_HOSTNAME:-tailnet-gateway}-netfix
+    network_mode: service:gluetun
+    cap_add:
+      - net_admin
+    depends_on:
+      tailscale:
+        condition: service_healthy
+    volumes:
+      - ./scripts/netfix.sh:/netfix.sh:ro
+    entrypoint: ["/bin/sh", "/netfix.sh"]
+    restart: unless-stopped
