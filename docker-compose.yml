@@ -1,21 +1,21 @@
 services:
   # ---------------------------------------------------------------------------
   # VPN egress via WireGuard, provider-agnostic (Mega VPN, NordVPN, Mullvad, ...).
-  # gluetun OWNS the shared network namespace; npm, tailscale and netfix all
-  # join it with `network_mode: service:gluetun`. Every packet that is not
-  # explicitly bypassed leaves through the VPN, and the killswitch stays on.
+  # This gluetun container OWNS the shared network namespace; proxy, tailscale
+  # and netfix all join it with `network_mode: service:vpn`. Every packet that is
+  # not explicitly bypassed leaves through the VPN, and the killswitch stays on.
   # ---------------------------------------------------------------------------
-  gluetun:
+  vpn:
     image: qmcgaw/gluetun:latest
-    container_name: ${TS_HOSTNAME:-tailnet-gateway}-gluetun
+    container_name: gateway-vpn
     cap_add:
       - net_admin
     devices:
       - /dev/net/tun:/dev/net/tun
     ports:
-      - "80:80"       # npm http
-      - "443:443"     # npm https
-      - "81:81"       # npm admin UI
+      - "80:80"       # proxy http
+      - "443:443"     # proxy https
+      - "81:81"       # proxy admin UI
       - "8888:8888/tcp" # gluetun control server (optional; remove if unused)
     sysctls:
       # gluetun owns the netns, so all net.* sysctls for the shared stack live
@@ -41,7 +41,7 @@ services:
       WIREGUARD_MTU: ${WIREGUARD_MTU:-1320}
       # Killswitch stays ON (never set FIREWALL=off). FIREWALL_OUTBOUND_SUBNETS
       # lists LAN subnets the box must reach while BYPASSING the VPN — needed so
-      # NPM can proxy to Home Assistant and the box can reach the .lan DNS server.
+      # the proxy can reach Home Assistant and the box can reach the .lan DNS server.
       # NEVER add the tailnet range (100.64.0.0/10) here: gluetun would install an
       # `ip rule` that outranks Tailscale's table-52 route and black-hole the
       # exit-node return path. That path is repaired by the `netfix` sidecar.
@@ -55,15 +55,16 @@ services:
     restart: unless-stopped
 
   # ---------------------------------------------------------------------------
-  # Reverse proxy. Shares gluetun's netns, so its 80/443/81 are published by
-  # gluetun above. Terminates Let's Encrypt TLS for *.drexl.dedyn.io and proxies
-  # to home-LAN services (e.g. Home Assistant at 192.168.1.x:8123).
+  # Reverse proxy (Nginx Proxy Manager). Shares the vpn netns, so its 80/443/81
+  # are published by the vpn service above. Terminates Let's Encrypt TLS for
+  # *.drexl.dedyn.io and proxies to home-LAN services (e.g. Home Assistant at
+  # 192.168.1.x:8123).
   # ---------------------------------------------------------------------------
-  npm:
+  proxy:
     image: jc21/nginx-proxy-manager:latest
-    container_name: nginx-proxy-manager
+    container_name: gateway-proxy
     restart: unless-stopped
-    network_mode: service:gluetun
+    network_mode: service:vpn
     volumes:
       - ./npm_data:/data
       - ./letsencrypt:/etc/letsencrypt
@@ -72,19 +73,19 @@ services:
       interval: 10s
       timeout: 3s
     depends_on:
-      gluetun:
+      vpn:
         condition: service_healthy
 
   # ---------------------------------------------------------------------------
   # Tailnet exit node. KERNEL networking mode (TS_USERSPACE=false) for the fast
   # path — userspace mode is the slow path and the cause of the previous poor
-  # throughput. Shares gluetun's netns so exit-node egress goes out the VPN.
+  # throughput. Shares the vpn netns so exit-node egress goes out the VPN.
   # ---------------------------------------------------------------------------
   tailscale:
     image: tailscale/tailscale:latest
-    container_name: ${TS_HOSTNAME:-tailnet-gateway}
+    container_name: gateway-tailscale
     restart: unless-stopped
-    network_mode: service:gluetun
+    network_mode: service:vpn
     cap_add:
       - net_admin
       - net_raw
@@ -93,7 +94,7 @@ services:
     env_file: ".env"
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY}
-      TS_HOSTNAME: ${TS_HOSTNAME:-tailnet-gateway}
+      TS_HOSTNAME: ${TS_HOSTNAME:-home-gateway}
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: "false"
       TS_EXTRA_ARGS: --advertise-exit-node
@@ -106,12 +107,12 @@ services:
       retries: 3
       start_period: 30s
     depends_on:
-      gluetun:
+      vpn:
         condition: service_healthy
 
   # ---------------------------------------------------------------------------
-  # Repairs the two things gluetun breaks for a forwarding exit node, inside
-  # gluetun's netns:
+  # Repairs the two things gluetun breaks for a forwarding exit node, inside the
+  # shared vpn netns:
   #   1. the tailnet return path (priority-90 ip rule -> table 52), and
   #   2. the forwarded-TCP MSS (clamp on FORWARD) — the fix for HTTPS stalling on
   #      phones over the stacked Tailscale + VPN WireGuard tunnels.
@@ -120,8 +121,8 @@ services:
   # ---------------------------------------------------------------------------
   netfix:
     image: tailscale/tailscale:latest
-    container_name: ${TS_HOSTNAME:-tailnet-gateway}-netfix
-    network_mode: service:gluetun
+    container_name: gateway-netfix
+    network_mode: service:vpn
     cap_add:
       - net_admin
     depends_on:

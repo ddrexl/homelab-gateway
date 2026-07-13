@@ -18,9 +18,9 @@ A single homelab node that is at once:
         │  A. home.drexl.dedyn.io   ┌───────────────────────────────────────────────┐
         │     → gateway :443        │            GATEWAY NODE (this repo)            │
         │                           │                                                │
-        │                           │   ┌───────── gluetun netns (shared) ────────┐  │
+        │                           │   ┌────── vpn netns (gluetun, shared) ──────┐  │
         └──────── B. exit node ────▶│   │                                          │  │
-                  (all internet     │   │  tailscale0 ──┬── :443 npm (NPM/TLS) ────┼──┼──▶ 192.168.1.x:8123
+                  (all internet     │   │  tailscale0 ──┬── :443 proxy (NPM/TLS) ──┼──┼──▶ 192.168.1.x:8123
                    traffic)         │   │  (exit node)  │                          │  │   Home Assistant
                                     │   │   kernel mode │   netfix: MSS clamp +    │  │   (LAN bypass, no VPN)
                                     │   │               │   return-path ip rule    │  │
@@ -32,10 +32,11 @@ A single homelab node that is at once:
    *.drexl.dedyn.io  ──public DNS──▶ gateway's tailnet IP (100.x, reachable only on the tailnet)
 ```
 
-**Description.** `gluetun` owns one network namespace and enforces the VPN
-killswitch; `npm`, `tailscale`, and `netfix` all join it with
-`network_mode: service:gluetun`, so they share one IP stack. gluetun publishes
-NPM's ports 80/443/81 to the host. Two independent traffic paths share the box:
+**Description.** The **`vpn`** service (gluetun image) owns one network namespace
+and enforces the VPN killswitch; **`proxy`**, **`tailscale`**, and **`netfix`**
+all join it with `network_mode: service:vpn`, so they share one IP stack. The
+`vpn` service publishes the proxy's ports 80/443/81 to the host. Two independent
+traffic paths share the box:
 
 - **Path A — reverse proxy.** `*.drexl.dedyn.io` is a public wildcard A record
   pointing at the gateway's **tailnet** IP, so it only resolves to something
@@ -133,14 +134,14 @@ Restart HA. Without this you get "400: Bad Request".
 
 ```sh
 # egress goes out the VPN, not the home IP:
-docker exec ${TS_HOSTNAME:-tailnet-gateway}-gluetun wget -qO- https://ipinfo.io/ip
+docker exec gateway-vpn wget -qO- https://ipinfo.io/ip
 
 # tailscale up and advertising exit node:
-docker exec ${TS_HOSTNAME:-tailnet-gateway} tailscale status
+docker exec gateway-tailscale tailscale status
 
 # netfix rules present:
-docker exec ${TS_HOSTNAME:-tailnet-gateway}-netfix ip -4 rule show        # prio 90 -> table 52
-docker exec ${TS_HOSTNAME:-tailnet-gateway}-netfix iptables -t mangle -S FORWARD  # TCPMSS clamp
+docker exec gateway-netfix ip -4 rule show        # prio 90 -> table 52
+docker exec gateway-netfix iptables -t mangle -S FORWARD  # TCPMSS clamp
 ```
 Then on the **phone**: enable this node as exit node → load a large HTTPS page and
 run a speed test (no stalls); and open `https://home.drexl.dedyn.io` (valid cert,
@@ -151,11 +152,11 @@ HA loads).
 - **Still slow / uploads stall:** set `WIREGUARD_MTU=1280` and switch the netfix
   clamp to `--set-mss 1240` (see `scripts/netfix.sh`).
 - **MSS clamp fails to install:** the tailscale image may use a different iptables
-  backend than gluetun; check `docker logs ${TS_HOSTNAME}-netfix` for the WARNING.
-- **NPM can't reach a LAN service:** confirm `LAN_SUBNET` covers it and never
+  backend than gluetun; check `docker logs gateway-netfix` for the WARNING.
+- **Proxy can't reach a LAN service:** confirm `LAN_SUBNET` covers it and never
   includes `100.64.0.0/10`.
 - **Exit-node clients can't reach the internet:** confirm the node is approved as
-  an exit node in the admin console and gluetun is `healthy`.
+  an exit node in the admin console and `gateway-vpn` is `healthy`.
 
 ## Thanks
 
