@@ -1,1 +1,7 @@
 .env
+
+# Runtime state / secrets (created on first run)
+/gluetun_config/
+/npm_data/
+/tailscale_data/
+/letsencrypt/

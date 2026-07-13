@@ -1,0 +1,25 @@
+# WireGuard client config for the VPN egress tunnel.
+#
+# Copy this to gluetun_config/wireguard/wg0.conf and fill in the values from your
+# VPN provider's WireGuard config (Mega VPN, NordVPN, Mullvad, Proton, ...):
+#
+#   mkdir -p gluetun_config/wireguard
+#   cp wg0.conf.example gluetun_config/wireguard/wg0.conf
+#   $EDITOR gluetun_config/wireguard/wg0.conf
+#
+# gluetun (VPN_SERVICE_PROVIDER=custom, VPN_TYPE=wireguard) reads this file
+# automatically. The real wg0.conf holds secrets and is gitignored.
+
+[Interface]
+# Your tunnel private key and address, from the provider's config.
+PrivateKey = <your-private-key>
+Address = 10.5.0.2/32
+# MTU is set via WIREGUARD_MTU in .env (1320) and overrides any value here.
+
+[Peer]
+# The server's public key (and preshared key, if your provider issues one).
+PublicKey = <server-public-key>
+# PresharedKey = <optional-preshared-key>
+# gluetun's custom mode needs an IP endpoint, not a hostname — resolve it once.
+Endpoint = 203.0.113.45:51820
+AllowedIPs = 0.0.0.0/0

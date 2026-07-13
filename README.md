@@ -72,34 +72,34 @@ Earlier iterations were slow and failed on phones. Root causes and fixes:
 ### 1. Environment
 ```sh
 cp .env.example .env
-# then fill in TS_AUTHKEY, the WIREGUARD_* values, LAN_SUBNET, TZ
+# then fill in TS_AUTHKEY, LAN_SUBNET, TZ (VPN connection lives in wg0.conf, below)
 ```
 
 - **`TS_AUTHKEY`** — from <https://login.tailscale.com/admin/settings/keys>.
-- **VPN provider (the `WIREGUARD_*` values)** — gluetun runs in provider-agnostic
-  `custom` WireGuard mode, so this works with **any WireGuard VPN** (Mega VPN,
-  NordVPN, Mullvad, Proton, …). Get a WireGuard config from your provider and map
-  it to `.env`:
-
-  | WireGuard config line | `.env` variable |
-  | --- | --- |
-  | `[Interface] PrivateKey` | `WIREGUARD_PRIVATE_KEY` |
-  | `[Interface] Address` | `WIREGUARD_ADDRESSES` |
-  | `[Peer] PublicKey` | `WIREGUARD_PUBLIC_KEY` |
-  | `[Peer] PresharedKey` (if any) | `WIREGUARD_PRESHARED_KEY` |
-  | `[Peer] Endpoint` host | `WIREGUARD_ENDPOINT_IP` (**IP, not hostname** — resolve it once) |
-  | `[Peer] Endpoint` port | `WIREGUARD_ENDPOINT_PORT` |
-
-  Provider notes: **Mega VPN** — export/download a WireGuard config from its app or
-  dashboard. **NordVPN** — get the NordLynx key (`wg show nordlynx private-key` on a
-  running client) and a server's WireGuard endpoint/pubkey. **Mullvad/Proton** —
-  download a WireGuard config directly.
-
-  *Alternative:* drop a full `wg0.conf` at `./gluetun_config/wireguard/wg0.conf` and
-  comment out the `WIREGUARD_*` lines in `docker-compose.yml`.
 - **`LAN_SUBNET`** — your home LAN CIDR (`192.168.1.0/24`). Never the tailnet range.
 
-### 2. Bring it up
+### 2. VPN provider (mounted `wg0.conf`)
+gluetun runs in provider-agnostic `custom` WireGuard mode, so this works with **any
+WireGuard VPN** (Mega VPN, NordVPN, Mullvad, Proton, …). Get a WireGuard config from
+your provider and drop it in — gluetun reads it automatically:
+
+```sh
+mkdir -p gluetun_config/wireguard
+cp wg0.conf.example gluetun_config/wireguard/wg0.conf
+# then paste in your provider's [Interface]/[Peer] values
+```
+
+The real `wg0.conf` holds secrets and is gitignored (see `wg0.conf.example` for the
+expected fields). Notes:
+- **Endpoint must be an IP, not a hostname** — gluetun's custom mode doesn't resolve
+  domains; resolve it once and paste the IP.
+- MTU is set by `WIREGUARD_MTU` in `.env` (1320) and overrides any `MTU` line in the file.
+- Provider hints: **Mega VPN** — export/download a WireGuard config from its app or
+  dashboard. **NordVPN** — NordLynx key (`wg show nordlynx private-key` on a running
+  client) + a server's WireGuard endpoint/pubkey. **Mullvad/Proton** — download a
+  WireGuard config directly.
+
+### 3. Bring it up
 ```sh
 docker compose up -d
 docker compose ps        # all services healthy
@@ -107,19 +107,19 @@ docker compose ps        # all services healthy
 Then approve the exit node in the Tailscale admin console (Machines → this node →
 enable "exit node").
 
-### 3. Wildcard TLS for `*.drexl.dedyn.io` (deSEC DNS-01)
+### 4. Wildcard TLS for `*.drexl.dedyn.io` (deSEC DNS-01)
 In NPM (`http://<gateway>:81`, default `admin@example.com` / `changeme`):
 SSL Certificates → Add → request `*.drexl.dedyn.io`, use **DNS Challenge →
 deSEC**, and paste a deSEC API token. DNS-01 is required for a wildcard cert.
 
-### 4. Proxy host → Home Assistant
+### 5. Proxy host → Home Assistant
 NPM → Hosts → Proxy Hosts → Add:
 - Domain: `home.drexl.dedyn.io`
 - Forward to: `192.168.1.x` port **8123** (Home Assistant's default; `8096` is
   Jellyfin — use your service's real port)
 - Scheme `http`, enable Websockets, attach the wildcard cert, force SSL.
 
-### 5. Home Assistant behind a proxy (important)
+### 6. Home Assistant behind a proxy (important)
 HA rejects proxied requests unless it trusts the proxy. In HA `configuration.yaml`:
 ```yaml
 http:

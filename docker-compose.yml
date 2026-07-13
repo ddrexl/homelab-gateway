@@ -30,21 +30,14 @@ services:
     env_file: ".env"
     environment:
       # Provider-agnostic custom WireGuard: works with ANY WireGuard VPN
-      # (Mega VPN, NordVPN, Mullvad, Proton, ...). Fill the WIREGUARD_* values
-      # from your provider's WireGuard config — see README "VPN provider".
-      # Alternative: mount a full wg0.conf at ./gluetun_config/wireguard/wg0.conf
-      # and comment out the WIREGUARD_* lines below.
+      # (Mega VPN, NordVPN, Mullvad, Proton, ...). Connection details come from a
+      # mounted config at ./gluetun_config/wireguard/wg0.conf (see README + the
+      # wg0.conf.example template); gluetun reads it automatically in custom mode.
       VPN_SERVICE_PROVIDER: custom
       VPN_TYPE: wireguard
-      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY}
-      WIREGUARD_ADDRESSES: ${WIREGUARD_ADDRESSES}
-      WIREGUARD_PUBLIC_KEY: ${WIREGUARD_PUBLIC_KEY}
-      WIREGUARD_PRESHARED_KEY: ${WIREGUARD_PRESHARED_KEY:-}
-      # gluetun's custom mode requires an IP here, not a hostname.
-      WIREGUARD_ENDPOINT_IP: ${WIREGUARD_ENDPOINT_IP}
-      WIREGUARD_ENDPOINT_PORT: ${WIREGUARD_ENDPOINT_PORT:-51820}
       # Outer WireGuard MTU. 1320 leaves headroom for the stacked Tailscale
-      # tunnel; drop to 1280 if throughput is still poor. See README.
+      # tunnel; drop to 1280 if throughput is still poor. Overrides any MTU line
+      # in wg0.conf. See README.
       WIREGUARD_MTU: ${WIREGUARD_MTU:-1320}
       # Killswitch stays ON (never set FIREWALL=off). FIREWALL_OUTBOUND_SUBNETS
       # lists LAN subnets the box must reach while BYPASSING the VPN — needed so
