@@ -11,25 +11,24 @@ A single homelab node that is at once:
 ## Architecture
 
 ```
-   ┌────────────┐         Tailscale mesh (WireGuard, 100.64.0.0/10)
-   │   phone    │─────────────────────────┐
-   │ (tailnet)  │                          │
-   └────────────┘                          ▼
-        │  A. home.drexl.dedyn.io   ┌───────────────────────────────────────────────┐
-        │     → gateway :443        │            GATEWAY NODE (this repo)            │
-        │                           │                                                │
-        │                           │   ┌────── vpn netns (gluetun, shared) ──────┐  │
-        └──────── B. exit node ────▶│   │                                          │  │
-                  (all internet     │   │  tailscale0 ──┬── :443 proxy (NPM/TLS) ──┼──┼──▶ 192.168.1.x:8123
-                   traffic)         │   │  (exit node)  │                          │  │   Home Assistant
-                                    │   │   kernel mode │   netfix: MSS clamp +    │  │   (LAN bypass, no VPN)
-                                    │   │               │   return-path ip rule    │  │
-                                    │   │               └── FORWARD ──▶ wg0 ───────┼──┼──▶ internet
-                                    │   │                            (gluetun VPN) │  │   via VPN — real IP hidden
-                                    │   │  killswitch ON; LAN subnet bypasses VPN  │  │
-                                    │   └──────────────────────────────────────────┘  │
-                                    └───────────────────────────────────────────────┘
-   *.drexl.dedyn.io  ──public DNS──▶ gateway's tailnet IP (100.x, reachable only on the tailnet)
+   ┌────────────┐   on the tailnet — Tailscale / WireGuard
+   │   phone    │   (mesh over 100.64.0.0/10)
+   │ (tailnet)  │
+   └────────────┘
+                              ┌────────── GATEWAY NODE (this repo) ──────────┐
+                              │                                              │
+                              │  ┌───── vpn netns (gluetun, shared) ──────┐  │
+                              │  │                                        │  │
+    A: home.drexl.dedyn.io ──▶│  │ tailscale0 ──┬── :443 proxy (NPM/TLS) ─┼──┼──▶ 192.168.1.x:8123
+                              │  │ (exit node)  │                         │  │    Home Assistant
+                              │  │ kernel mode  │  netfix: MSS clamp +    │  │    (LAN bypass, no VPN)
+                              │  │              │  return-path ip rule    │  │
+   B: exit node · internet ──▶│  │              └── FORWARD ──▶ wg0 ──────┼──┼──▶ internet
+                              │  │ wg0 = gluetun VPN tunnel               │  │    (via VPN — real IP hidden)
+                              │  │ killswitch ON; LAN subnet bypasses VPN │  │
+                              │  └────────────────────────────────────────┘  │
+                              └──────────────────────────────────────────────┘
+   *.drexl.dedyn.io ── public DNS ──▶ gateway tailnet IP (100.x; reachable only on the tailnet)
 ```
 
 **Description.** The **`vpn`** service (gluetun image) owns one network namespace
