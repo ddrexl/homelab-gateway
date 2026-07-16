@@ -1,0 +1,150 @@
+# recyclarr.yml
+# Syncs TRaSH-Guides custom formats, quality profile, quality definitions and
+# media naming into Radarr for a German-audio, size-capped, Jellyfin-friendly library.
+#
+# Requires a secrets.yml next to this file (see secrets.yml in this repo) with:
+#   radarr_url: http://<host>:7878
+#   radarr_apikey: <your Radarr API key>
+#
+# Before applying for real:
+#   recyclarr config validate
+#   recyclarr sync radarr --preview
+
+radarr:
+  main:
+    base_url: !secret radarr_url
+    api_key: !secret radarr_apikey
+    delete_old_custom_formats: true
+
+    media_naming:
+      folder: default
+      movie:
+        rename: true
+        standard: standard
+
+    # Sizes are MB per minute of runtime, not a flat file size.
+    # preferred targets ~2GB for a ~110min 1080p movie; max is the hard ceiling
+    # Radarr only reaches for when nothing smaller/better is available.
+    quality_definition:
+      type: movie
+      qualities:
+        - name: Bluray-1080p
+          min: 2
+          preferred: 17
+          max: 23
+        - name: WEBDL-1080p
+          min: 2
+          preferred: 17
+          max: 23
+        - name: WEBRip-1080p
+          min: 2
+          preferred: 17
+          max: 23
+        - name: HDTV-1080p
+          min: 2
+          preferred: 17
+          max: 23
+        - name: Bluray-720p
+          min: 1.5
+          preferred: 11
+          max: 15
+        - name: WEBDL-720p
+          min: 1.5
+          preferred: 11
+          max: 15
+        - name: WEBRip-720p
+          min: 1.5
+          preferred: 11
+          max: 15
+        - name: HDTV-720p
+          min: 1.5
+          preferred: 11
+          max: 15
+        - name: Bluray-480p
+          min: 0.5
+          preferred: 6
+          max: 10
+        - name: WEBDL-480p
+          min: 0.5
+          preferred: 6
+          max: 10
+        - name: WEBRip-480p
+          min: 0.5
+          preferred: 6
+          max: 10
+        - name: DVD
+          min: 0.5
+          preferred: 6
+          max: 10
+        - name: SDTV
+          min: 0.5
+          preferred: 6
+          max: 10
+
+    # 2160p/Remux are intentionally omitted -> recyclarr disables anything not
+    # listed here. HD is preferred (top of the list); SD is included as a
+    # fallback since an HD release that exceeds its own tier's max size above
+    # is rejected before quality-preference even applies, so Radarr naturally
+    # falls through to SD when nothing HD fits the size budget.
+    quality_profiles:
+      - name: German-1080p-Compact
+        min_format_score: 100
+        reset_unmatched_scores:
+          enabled: true
+        upgrade:
+          allowed: true
+          until_quality: Bluray-1080p
+        qualities:
+          - name: Bluray-1080p
+          - name: WEB 1080p
+            qualities:
+              - WEBDL-1080p
+              - WEBRip-1080p
+          - name: HDTV-1080p
+          - name: Bluray-720p
+          - name: WEB 720p
+            qualities:
+              - WEBDL-720p
+              - WEBRip-720p
+          - name: HDTV-720p
+          - name: Bluray-480p
+          - name: WEB 480p
+            qualities:
+              - WEBDL-480p
+              - WEBRip-480p
+          - name: DVD
+          - name: SDTV
+
+    custom_formats:
+      # Require German audio: "German" or "German DL" (dual language) score
+      # 100, which alone clears min_format_score above.
+      - trash_ids:
+          - 86bc3115eb4e9873ac96904a4a68e19e # German
+          - f845be10da4f442654c13e1f2c3d6cd5 # German DL
+        assign_scores_to:
+          - name: German-1080p-Compact
+            score: 100
+
+      # Uncertain dual-language tagging - not enough alone to clear the
+      # min_format_score threshold.
+      - trash_ids:
+          - 6aad77771dabe9d3e9d7be86f310b867 # German DL (undefined)
+        assign_scores_to:
+          - name: German-1080p-Compact
+            score: 50
+
+      # German subtitles only, not German audio - must not satisfy the
+      # audio requirement despite superficially matching "German".
+      - trash_ids:
+          - ee425f921dd740621523343bffe82fa3 # German Subbed
+        assign_scores_to:
+          - name: German-1080p-Compact
+            score: -10000
+
+      # Blocks Dolby Vision releases with no HDR10 fallback, which break
+      # playback on non-Dolby-Vision-capable Jellyfin clients.
+      - trash_ids:
+          - 923b6abef9b17f937fab56cfcf89e1f1 # DV (w/o HDR fallback)
+        assign_scores_to:
+          - name: German-1080p-Compact
+            score: -10000
